@@ -11,14 +11,16 @@
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
-│   ├── src/data/modules.ts              18个业务模块配置
+│   ├── src/data/modules.ts              20个业务模块配置
 │   ├── src/api/              统一请求封装
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/fault_workflow.py  故障闭环、联单与结案接口
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
+│   ├── app/services/fault_workflow.py  缺测回执、复测轮次与端口联单
 │   ├── app/services/base.py     共享服务骨架
-│   └── app/store.py          内存数据仓库与示例数据
+│   └── app/store.py          持久化数据仓库与示例数据
 ├── .gitignore
 └── docker-compose.yml
 ```
@@ -69,7 +71,38 @@ npm run dev
 | 塔台巡检 | `tower` | 塔台巡检 | 塔台编号、结构评估、防腐状态 |
 | 电池日志 | `battery` | 电池日志 | 电池编号、安装日期、预期寿命 |
 | 太阳能板 | `panel` | 太阳能板 | 板体编号、额定功率、清洁日期 |
-| 通信检查 | `commcheck` | 通信检查 | 检查时间、通信设备、信号质量 |
+| 通信检查 | `commcheck` | 通信检查 | 检查时间、通信设备、信号质量、数据传输率 |
+
+## 故障闭环（缺测待核 → 复测 → 结案）
+
+故障上报确认后，由 `app/services/fault_workflow.py` 负责缺测待核回执、复测轮次、
+端口联单和结案核验；`fault_closure` 是内部台账，不出现在工作台模块列表和概览里。
+
+- 结案只采用**本次故障关联设备**在当前轮次的有效测量；C21 的误填读数即使先更正、
+  后撤回，也只作为“原误填记录”留痕，不参与结案。
+- 结案结论分列 **未测 / 缺测 / 未通过 / 作废**，三者不合并成一句话；没有有效补测
+  依据时返回 `ok=false` 并列出仍缺的材料。
+- 维保班的开工联和交回联只能通过联单接口登记；通信检查或故障上报的普通字段更新
+  不会替代这两项现场动作。首轮已报合格但交回联未到时，结案受理为“待核”，
+  端口是否仍被占用可用 `/api/fault-workflow/{id}/port` 查询。
+- 一个端口同一时间只接一轮。接续接入（上一轮现场交回、交回联未回传）只允许一次；
+  晚到的旧轮交回联只登记，不释放后续轮次仍在占用的端口。
+- 结案在 `BEGIN IMMEDIATE` 事务内校验并写入；两个入口并发提交时只受理一笔。
+
+主要接口（均以故障ID、登记编号或回执编号定位故障）：
+
+```text
+GET  /api/fault-workflow                      故障待办列表
+GET  /api/fault-workflow/{fault}              回执、轮次、测量、端口、结案分项
+GET  /api/fault-workflow/{fault}/port         端口占用查询
+POST /api/fault-workflow/{fault}/retest       按缺测待核回执申请下一轮
+POST /api/fault-workflow/{fault}/rounds/start-slip   登记维保班开工联
+POST /api/fault-workflow/{fault}/rounds/return-slip  登记维保班交回联（可签收测量）
+POST /api/fault-workflow/{fault}/close        提交结案
+POST /api/fault-workflow/commcheck/{id}/amend 更正通信检查读数（保留更正记录）
+```
+
+故障上报的普通动作里也提供「提交结案」，走同一套核验，并把结果镜像回故障记录。
 
 ## 约定
 

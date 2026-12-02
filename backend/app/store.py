@@ -9,6 +9,9 @@ import sqlite3
 
 from app.seed import SEED_ROWS
 
+# 内部台账不对外暴露为业务模块，也不进入概览统计。
+INTERNAL_MODULES = {"fault_closure"}
+
 
 class Store:
     def __init__(self):
@@ -31,17 +34,25 @@ class Store:
         return sqlite3.connect(self.path, timeout=10)
 
     @contextmanager
-    def edit(self, module):
+    def edit(self, *modules):
+        """Open one serialized transaction over one or more modules.
+
+        Passing every module that will be touched keeps validation and the
+        write-back in the same ``BEGIN IMMEDIATE`` transaction, so two
+        concurrent closure requests can never both pass validation.
+        """
+        names = tuple(dict.fromkeys(modules))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            records = {name: self.read(db, name) for name in names}
+            token = self.active.set((db, records))
             try:
                 yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                for name in names:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records[name], ensure_ascii=False), name),
+                    )
             finally:
                 self.active.reset(token)
 
@@ -53,18 +64,22 @@ class Store:
         return json.loads(row[0]) if row else []
 
     def module_names(self):
-        return sorted(SEED_ROWS)
+        return sorted(name for name in SEED_ROWS if name not in INTERNAL_MODULES)
 
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, records = active
+            if module in records:
+                return records[module]
+            # Read-only visibility of a module outside the write set; callers
+            # that need to persist it must include it in ``edit(...)``.
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 
     def find(self, module, entry_id):
-        return next((row for row in self.rows(module) if row["id"] == entry_id), None)
+        return next((row for row in self.rows(module) or [] if row["id"] == entry_id), None)
 
     def overview(self):
         with closing(self.connect()) as db:
@@ -72,6 +87,8 @@ class Store:
             for key, encoded in db.execute(
                 "SELECT name, records FROM modules ORDER BY name"
             ):
+                if key in INTERNAL_MODULES:
+                    continue
                 rows = json.loads(encoded)
                 modules.append(
                     dict(

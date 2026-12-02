@@ -46,22 +46,15 @@
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
-          <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
-          <td>{{ row.status }}</td>
-          <td class="row-actions">
-            <button
-              v-for="action in meta.actions"
-              :key="action"
-              class="link"
-              type="button"
-              :data-testid="`action-${row.id}-${action}`"
-              @click="runAction(action, row)"
-            >
-              {{ action }}
-            </button>
-          </td>
-        </tr>
+        <EntryRow
+          v-for="row in rows"
+          :key="String(row.id)"
+          :row="row"
+          :meta="meta"
+          :editable="meta.key === 'commcheck'"
+          @action="runAction($event, row)"
+          @amended="reload"
+        />
         <tr v-if="!rows.length">
           <td :colspan="meta.fields.length + 2" class="empty-state">
             暂无{{ meta.name }}数据，可先登记{{ meta.entity }}
@@ -69,6 +62,8 @@
         </tr>
       </tbody>
     </table></div>
+
+    <FaultWorkflowPanel v-if="meta.key === 'fault'" />
 
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
@@ -103,11 +98,13 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import EntryRow from '@/components/EntryRow.vue'
+import FaultWorkflowPanel from '@/components/FaultWorkflowPanel.vue'
+import type { EntryRow as EntryRowData } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
-const rows = ref<EntryRow[]>([])
+const rows = ref<EntryRowData[]>([])
 const total = ref(0)
 const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
@@ -165,7 +162,7 @@ async function submitCreate() {
   }
 }
 
-async function runAction(action: string, row: EntryRow) {
+async function runAction(action: string, row: EntryRowData) {
   errorMessage.value = ''
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
